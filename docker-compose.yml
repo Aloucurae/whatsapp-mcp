@@ -1,0 +1,22 @@
+services:
+  bridge:
+    build: ./whatsapp-bridge
+    container_name: whatsapp-bridge
+    restart: unless-stopped
+    tty: true            # exibe o QR code no `docker logs`
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./whatsapp-bridge/store:/app/whatsapp-bridge/store
+      - ./shared:/shared  # arquivos para enviar via send_file/send_audio_message
+
+  mcp:
+    build: ./whatsapp-mcp-server
+    container_name: whatsapp-mcp
+    restart: unless-stopped
+    network_mode: "service:bridge"  # localhost:8080 aponta para o bridge
+    depends_on:
+      - bridge
+    volumes:
+      - ./whatsapp-bridge/store:/app/whatsapp-bridge/store
+      - ./shared:/shared

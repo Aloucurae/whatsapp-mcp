@@ -181,3 +181,16 @@ By default, just the metadata of the media is stored in the local database. The 
 - **WhatsApp Out of Sync**: If your WhatsApp messages get out of sync with the bridge, delete both database files (`whatsapp-bridge/store/messages.db` and `whatsapp-bridge/store/whatsapp.db`) and restart the bridge to re-authenticate.
 
 For additional Claude Desktop integration troubleshooting, see the [MCP documentation](https://modelcontextprotocol.io/quickstart/server#claude-for-desktop-integration-issues). The documentation includes helpful tips for checking logs and resolving common issues.
+
+---
+- Containers: whatsapp-bridge e whatsapp-mcp estão rodando.
+- Login: o bridge reaproveitou a sessão que já estava em store/, então não precisou de QR code. Ele está conectado ao WhatsApp e respondendo na porta 8080. O banco tem cerca de 18 mil mensagens.
+- Teste: chamei a ferramenta list_chats direto no container e ela devolveu as conversas, com e sem a última mensagem de cada uma.
+
+Corrigi um erro no código original: quando list_chats era chamada pedindo para não incluir a última mensagem, dava o erro no such column: messages.content e a lista vinha vazia. A correção está em whatsapp-mcp-server/whatsapp.py (a partir da linha 331).
+
+Como usar:
+- Nesta sessão as ferramentas mcp__whatsapp__* só aparecem depois que você reiniciar o Claude Code ou reconectar pelo /mcp.
+- O código fica gravado dentro das imagens. Se alterar algo, recompile com docker compose up -d --build.
+- Para enviar arquivos com send_file ou send_audio_message, coloque-os em whatsapp-mcp\shared e passe o caminho como /shared/<nome>.
+- Os containers sobem sozinhos quando o Docker Desktop abre.
