@@ -39,7 +39,7 @@ Here's an example of what you can do when it's connected to Claude.
 
    ```bash
    cd whatsapp-bridge
-   go run main.go
+   go run .
    ```
 
    The first time you run it, you will be prompted to scan a QR code. Scan the QR code with your WhatsApp mobile app to authenticate.
@@ -99,7 +99,7 @@ If you're running this project on Windows, be aware that `go-sqlite3` requires *
    ```bash
    cd whatsapp-bridge
    go env -w CGO_ENABLED=1
-   go run main.go
+   go run .
    ```
 
 Without this setup, you'll likely run into errors like:
@@ -159,6 +159,36 @@ You can send various media types to your WhatsApp contacts:
 
 By default, just the metadata of the media is stored in the local database. The message will indicate that media was sent. To access this media you need to use the download_media tool which takes the `message_id` and `chat_jid` (which are shown when printing messages containing the meda), this downloads the media and then returns the file path which can be then opened or passed to another tool.
 
+### Webhooks
+
+The Go bridge can POST every new message it stores to an HTTP endpoint. Configure it with environment variables before starting the bridge:
+
+| Variable | Description |
+| --- | --- |
+| `WEBHOOK_URL` | Destination URL. Webhooks are disabled when unset. |
+| `WEBHOOK_SECRET` | Optional. When set, the request body is signed with HMAC-SHA256 and sent as `X-Webhook-Signature: sha256=<hex>`. |
+| `WEBHOOK_INCLUDE_FROM_ME` | Set to `true` to also send messages sent by your own account (default: only received messages). |
+
+Example payload:
+
+```json
+{
+  "event": "message.received",
+  "id": "3EB0C767D26A1D8E5F21",
+  "chat_jid": "5511999999999@s.whatsapp.net",
+  "chat_name": "John",
+  "sender": "5511999999999",
+  "content": "Hello!",
+  "timestamp": "2026-12-12T10:30:00-03:00",
+  "is_from_me": false,
+  "is_group": false,
+  "media_type": "image",
+  "filename": "image_20261212_103000.jpg"
+}
+```
+
+Delivery is asynchronous and does not block message handling. Non-2xx responses or network errors are retried up to 3 times (backoff 1s, 4s); after that the event is logged and dropped. Messages imported during history sync are not sent.
+
 ## Technical Details
 
 1. Claude sends requests to the Python MCP server
@@ -194,3 +224,18 @@ Como usar:
 - O código fica gravado dentro das imagens. Se alterar algo, recompile com docker compose up -d --build.
 - Para enviar arquivos com send_file ou send_audio_message, coloque-os em whatsapp-mcp\shared e passe o caminho como /shared/<nome>.
 - Os containers sobem sozinhos quando o Docker Desktop abre.
+
+Webhook de mensagens recebidas:
+- O bridge faz um POST em JSON para `WEBHOOK_URL` a cada mensagem nova que chega em tempo real. O formato do JSON está na seção "Webhooks" acima. Mensagens importadas na sincronização de histórico não são enviadas.
+- Para ativar no Docker, crie um arquivo `.env` em `whatsapp-mcp\` (ao lado do `docker-compose.yml`) e recompile com `docker compose up -d --build`:
+
+  ```env
+  WEBHOOK_URL=https://seu-servidor/webhook
+  WEBHOOK_SECRET=um-segredo-qualquer      # opcional: assina o corpo em X-Webhook-Signature (sha256=<hex>)
+  WEBHOOK_INCLUDE_FROM_ME=false           # true para enviar também as mensagens que você manda
+  ```
+
+- Para conferir se está ativo, rode `docker logs whatsapp-bridge` e procure a linha `Webhook enabled: ...`. Se `WEBHOOK_URL` estiver vazia, o webhook fica desligado.
+- Se o destino falhar (erro de rede ou status fora de 2xx), o bridge tenta até 3 vezes. Se todas falharem, registra `Webhook: giving up on message ...` no log e descarta aquela mensagem.
+- Para validar a assinatura no seu servidor, calcule o HMAC-SHA256 do corpo bruto da requisição usando o `WEBHOOK_SECRET` e compare com o cabeçalho `X-Webhook-Signature`, sem o prefixo `sha256=`.
+- Para um teste rápido, use uma URL do https://webhook.site como `WEBHOOK_URL` e mande uma mensagem para o seu número.

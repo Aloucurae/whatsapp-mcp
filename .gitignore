@@ -3,3 +3,4 @@ claude_desktop_config.json
 whatsapp.log
 *.exe
 bash.exe.stackdump
+.env

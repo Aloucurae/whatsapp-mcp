@@ -409,7 +409,7 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 }
 
 // Handle regular incoming messages with media support
-func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *events.Message, logger waLog.Logger) {
+func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, webhook *WebhookSender, msg *events.Message, logger waLog.Logger) {
 	// Save message to database
 	chatJID := msg.Info.Chat.String()
 	sender := msg.Info.Sender.User
@@ -433,6 +433,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	if content == "" && mediaType == "" {
 		return
 	}
+
+	// Checked before storing, so the current message does not count as history
+	hasHistory := chatHasHistory(client, messageStore, msg)
 
 	// Store message in database
 	err = messageStore.StoreMessage(
@@ -467,6 +470,26 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		} else if content != "" {
 			fmt.Printf("[%s] %s %s: %s\n", timestamp, direction, sender, content)
 		}
+
+		// Notify external webhook (no-op when WEBHOOK_URL is not set)
+		senderPhone, savedName := senderDetails(client, msg.Info)
+		webhook.Send(WebhookPayload{
+			Event:     "message.received",
+			ID:        msg.Info.ID,
+			ChatJID:   chatJID,
+			ChatName:  name,
+			Sender:    sender,
+			Content:   content,
+			Timestamp: msg.Info.Timestamp,
+			IsFromMe:  msg.Info.IsFromMe,
+			IsGroup:   msg.Info.IsGroup,
+			MediaType: mediaType,
+			Filename:  filename,
+
+			SenderPhone: senderPhone,
+			SavedName:   savedName,
+			HasHistory:  hasHistory,
+		})
 	}
 }
 
@@ -666,13 +689,9 @@ func extractDirectPathFromURL(url string) string {
 		return url // Return original URL if parsing fails
 	}
 
-	pathPart := parts[1]
-
-	// Remove query parameters
-	pathPart = strings.SplitN(pathPart, "?", 2)[0]
-
-	// Create proper direct path format
-	return "/" + pathPart
+	// Mantém a query: o whatsmeow monta "<host><directPath>&hash=..." e os
+	// parâmetros oh/oe autorizam o download na CDN (sem eles a resposta é 403).
+	return "/" + parts[1]
 }
 
 // Start a REST API server to expose the WhatsApp client functionality
@@ -774,6 +793,63 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 		})
 	})
 
+	// Handler que lista os grupos em que a conta está, direto do WhatsApp
+	// (GET /api/groups). O store só conhece grupos que já tiveram mensagem.
+	http.HandleFunc("/api/groups", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		groups, err := client.GetJoinedGroups(r.Context())
+		if err != nil {
+			http.Error(w, "Failed to list groups: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		type group struct {
+			JID  string `json:"jid"`
+			Name string `json:"name"`
+		}
+		out := make([]group, 0, len(groups))
+		for _, g := range groups {
+			out = append(out, group{JID: g.JID.String(), Name: g.Name})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
+	})
+
+	// Handler que devolve os bytes da mídia (GET /api/media?chat_jid=...&message_id=...).
+	// Baixa do WhatsApp se ainda não estiver no store; permite buscar a mídia por HTTP
+	// sem compartilhar volume com quem consome o webhook.
+	http.HandleFunc("/api/media", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		messageID := r.URL.Query().Get("message_id")
+		chatJID := r.URL.Query().Get("chat_jid")
+		if messageID == "" || chatJID == "" {
+			http.Error(w, "message_id and chat_jid are required", http.StatusBadRequest)
+			return
+		}
+
+		success, _, _, path, err := downloadMedia(client, messageStore, messageID, chatJID)
+		if !success || err != nil {
+			msg := "unknown error"
+			if err != nil {
+				msg = err.Error()
+			}
+			status := http.StatusBadGateway
+			if strings.Contains(msg, "failed to find message") || strings.Contains(msg, "not a media message") ||
+				strings.Contains(msg, "incomplete media information") {
+				status = http.StatusNotFound
+			}
+			http.Error(w, "Failed to get media: "+msg, status)
+			return
+		}
+		// ServeFile detecta o Content-Type pela extensão ou pelo conteúdo.
+		http.ServeFile(w, r, path)
+	})
+
 	// Start the server
 	serverAddr := fmt.Sprintf(":%d", port)
 	fmt.Printf("Starting REST API server on %s...\n", serverAddr)
@@ -834,12 +910,15 @@ func main() {
 	}
 	defer messageStore.Close()
 
+	// Optional webhook for incoming messages (enabled via WEBHOOK_URL)
+	webhook := NewWebhookSender(logger)
+
 	// Setup event handling for messages and history sync
 	client.AddEventHandler(func(evt interface{}) {
 		switch v := evt.(type) {
 		case *events.Message:
 			// Process regular messages
-			handleMessage(client, messageStore, v, logger)
+			handleMessage(client, messageStore, webhook, v, logger)
 
 		case *events.HistorySync:
 			// Process history sync events

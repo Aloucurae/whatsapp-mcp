@@ -6,6 +6,11 @@ services:
     tty: true            # exibe o QR code no `docker logs`
     ports:
       - "127.0.0.1:8080:8080"
+    environment:
+      # webhook de mensagens recebidas (desativado se WEBHOOK_URL estiver vazio)
+      - WEBHOOK_URL=${WEBHOOK_URL:-}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - WEBHOOK_INCLUDE_FROM_ME=${WEBHOOK_INCLUDE_FROM_ME:-false}
     volumes:
       - ./whatsapp-bridge/store:/app/whatsapp-bridge/store
       - ./shared:/shared  # arquivos para enviar via send_file/send_audio_message
